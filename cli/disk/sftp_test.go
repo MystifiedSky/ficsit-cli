@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"testing"
+	"time"
 
 	"github.com/MarvinJWendt/testza"
 	"github.com/pkg/sftp"
@@ -64,6 +65,37 @@ func TestSFTPAuth(t *testing.T) {
 		testza.AssertNoError(t, err)
 		assertSFTPWorks(t, d, dir)
 	})
+}
+
+func TestSFTPReconnect(t *testing.T) {
+	_, signer := newTestKey(t)
+	addr := startSFTPServer(t, signer.PublicKey())
+	t.Setenv("USERPROFILE", t.TempDir())
+
+	remote, err := newSFTP("sftp://user:pass@" + addr + "/")
+	testza.AssertNoError(t, err)
+	d := remote.(*sftpDisk)
+	t.Cleanup(func() {
+		_ = d.conn.ssh.Close()
+	})
+	file := filepath.Join(t.TempDir(), "mod.txt")
+	testza.AssertNoError(t, d.Write(file, []byte("before disconnect")))
+
+	old := d.conn
+	testza.AssertNoError(t, old.ssh.Close())
+	select {
+	case <-old.done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("SFTP client did not observe the disconnected session")
+	}
+
+	exists, err := d.Exists(file)
+	testza.AssertNoError(t, err)
+	testza.AssertTrue(t, exists)
+	testza.AssertNoError(t, d.Write(file, []byte("after reconnect")))
+	data, err := d.Read(file)
+	testza.AssertNoError(t, err)
+	testza.AssertEqual(t, "after reconnect", string(data))
 }
 
 func TestDedupeSigners(t *testing.T) {
